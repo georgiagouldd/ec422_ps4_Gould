@@ -54,7 +54,7 @@ liquor_cv <- liquor |>
   stretch_tsibble(.init = 120, .step = 1) |>
   filter(.id < max(.id))
 
-# Number of forecast origins in the TS-CV
+# Number of forecast origins in the TS-CV 
 n_distinct(liquor_cv$.id)
 
 liquor_cv_fit <- liquor_cv |>
@@ -100,6 +100,22 @@ dm_arima_snaive
 
 saveRDS(list(arima_ets = dm_arima_ets, arima_snaive = dm_arima_snaive),
         "results/dm_liquor.rds")
+
+# Part 3- Forecast Combination
+
+##3a Equal-weight combination of ARIMA and ETS
+liquor_combo_fc <- liquor_cv_fit |>
+  mutate(combo = (arima + ets) / 2) |>
+  forecast(h = 1)
+
+combo_acc <- liquor_combo_fc |>
+  accuracy(liquor, measures = list(RMSE = RMSE, MAE = MAE))
+
+combo_acc |> knitr::kable(digits = 2)
+saveRDS(combo_acc, "results/combo_acc.rds")
+
+##3b Correlation of ARIMA and ETS forecast errors
+cor(liquor_errs$arima, liquor_errs$ets)
 
 
 
