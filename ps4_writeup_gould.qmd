@@ -1,0 +1,229 @@
+---
+title: "Problem Set 4"
+author: "Georgia Gould"
+date: December 11, 2026
+format:
+  html:
+    toc: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+**GitHub repo:** <https://github.com/yourusername/ec422_ps4_gould>
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(fpp3)
+library(BVAR)
+```
+
+## ARIMA vs. ETS
+
+### 2.1 The Data
+
+```{r}
+liquor <- read_csv(
+  "data/MRTSSM4453USN.csv",
+  na = ".",
+  col_types = cols(
+    observation_date = col_date(format = "%Y-%m-%d"),
+    MRTSSM4453USN = col_double()
+  )
+) |>
+  transmute(Month = yearmonth(observation_date), sales = MRTSSM4453USN) |>
+  as_tsibble(index = Month) |>
+  filter(Month <= yearmonth("2019 Dec"))
+```
+
+```{r}
+liquor |>
+  autoplot(sales) +
+  labs(title = "U.S. Retail Sales: Beer, Wine & Liquor Stores",
+       x = "Month", y = "Millions of dollars")
+
+liquor |>
+  gg_season(log(sales)) +
+  labs(title = "Seasonal Plot of Log Sales",
+       x = "Month", y = "Log of sales")
+```
+
+**2.1b.** Sales rise steadily from 1992 to 2019, with no major breaks in the trend. The seasonal pattern is strong: December is the highest month and February is the lowest, with a plateau from May through August. In the level plot, the seasonal swings get larger as sales grow, but in the season plot of log sales the lines for each year have about the same shape and are roughly parallel. This means the seasonality is multiplicative, so taking logs turns it into an additive pattern with a stable seasonal shape, which suits both ARIMA and ETS.
+
+### 2.2 Fit Both Models
+
+```{r}
+liquor_fit <- liquor |>
+  model(arima = ARIMA(log(sales)),
+        ets   = ETS(log(sales)))
+
+liquor_fit |> select(arima) |> report()
+liquor_fit |> select(ets) |> report()
+```
+
+**2.2a.** Fable chose an ARIMA(1,0,2)(2,1,1)\[12\] with drift and an ETS(A,A,A) for log sales. The ARIMA applies no regular difference (d = 0) and one seasonal difference (D = 1). That means it models the change in log sales from the same month one year earlier, which is roughly the YoY growth rate. The ETS(A,A,A) has additive errors, an additive trend (not damped) and additive seasonality.
+
+```{r}
+liquor_fit |> select(arima) |> gg_tsresiduals()
+
+liquor_fit |>
+  select(arima) |>
+  augment() |>
+  features(.innov, ljung_box, lag = 24, dof = 6)
+```
+
+**2.2b.** The Ljung-Box test at a lag of 24 results in a test statistic of 120 and a p-value of \~0. Therefore, the residuals do not look like white noise. The ACF plot confirms this. Several autocorrelations fall outside the blue bands, including a large one near lag 24. This doesn't mean the model will forecast badly, which the horse race below tests directly.
+
+### 2.3 The Horse Race
+
+**2.3a.** The sample has 336 months (January 1992–December 2019). With a first training sample of 120 months and a step of one month, `stretch_tsibble()` creates 217 training samples. The last is dropped, so there are 216 forecast origins.
+
+```{r}
+liquor_acc <- readRDS("results/liquor_acc.rds")
+liquor_acc |> knitr::kable(digits = 2)
+```
+
+**2.3b.** The first training sample ends in December 2001, so the first forecast is for January 2002 and the last is for December 2019. ARIMA forecasts most accurately (RMSE of 81.43 and MAE of 65.65). The two metrics agree: ARIMA has the lowest value on both. ETS is second, and the seasonal random walk is last, with an RMSE nearly douvble ARIMA's (98% higher).
+
+### 2.4 Are the Differences Significant?
+
+```{r}
+dm_liquor <- readRDS("results/dm_liquor.rds")
+dm_liquor$arima_ets
+dm_liquor$arima_snaive
+```
+
+**2.4.** ARIMA vs. ETS: The DM = -2.91 and p-value of 0.004042 lead us to reject the null hypothesis of equal accuracy at the 5% level, so the difference between them is statistically significant. ARIMA vs. the seasonal random walk: The DM = -10.76 and the p-value of \<2.2e\^-16 means ARIMA is significantly more accurate than the benchmark. As the liquor store chain, I would use ARIMA, because it has the lowest errors on both metrics, and its advantage holds up with a hypothesis test.
+
+## Forecast Combination
+
+```{r}
+combo_acc <- readRDS("results/combo_acc.rds")
+combo_acc |> knitr::kable(digits = 2)
+```
+
+**3a.** The equal-weight combination has an RMSE of 85.19 and an MAE of 66.77. That is between ARIMA (RMSE 81.43) and ETS (RMSE 94.35).
+
+```{r}
+liquor_errs <- readRDS("results/liquor_errs.rds")
+cor(liquor_errs$arima, liquor_errs$ets)
+```
+
+**3b.** The ARIMA and ETS forecast errors have a correlation of 0.88, which is very high. Combining helps most when errors are not too similar, because then one model's mistakes partly cancel the other's. With a correlation this high, there is little room for errors to cancel. The DM test in 2.4 also found that ARIMA is significantly more accurate than ETS (p=0.004), so equal weights give half the weight to the weaker model. As a result, the combination (RMSE 85.19) did not beat ARIMA (RMSE 81.43).
+
+## VAR vs. BVAR
+
+### 4.1 The Data
+
+**4.1c.** There are 240 quarters in the sample, and the first training sample uses 120 of them, so we produce 120 one-quarter-ahead forecasts for each variable. The first forecast is for Q1 1990 and the last is for Q4 2019.
+
+### 4.2–4.3 Results
+
+```{r}
+var_results <- readRDS("results/var_results.rds")
+var_results |> knitr::kable(digits = 3)
+```
+
+**4.2.** VAR(1) vs VAR(4): The VAR(1) has a lower RMSE than the VAR(4) for 7 of the 8 variables. The only exception is inflation, where the VAR(4) is barely better (0.207 vs. 0.208). Even though the VAR(4) nests the VAR(1), it has to estimate 264 coefficients instead of 72, with only about 116 observations per equation in the first training sample. The estimation error in those extra coefficients adds noise to the forecasts that outweighs any benefit from the additional lags.
+
+**4.3b.**
+
+- **BVAR(4), lambda = 0.3, vs. OLS VAR(4):** The BVAR(4) with lambda=0.3 beats the OLS VAR(4) for all 8 variables. Since the variables and lags are the same, the difference is from the Minnesota prior shrinking the coefficients.
+- **Same BVAR vs. VAR(1):** The BVAR wins for 3 of 8 variables (investment, inflation and the 10-year yield). The VAR(1) is better for the other 5.
+- **Lambda = 0.05:** With lambda=0.05, RMSE rises for 7 of 8 variables compared to lambda=0.3, so this is too much shrinkage.
+- **Is the winner's RMSE a fair estimate?** No. The winner's RMSE would not be a fair estimate of future accuracy, because the model was chosen for having the lowest RMSE on these same forecasts.
+
+### 4.3c DM Tests
+
+```{r}
+dm_var <- readRDS("results/dm_var.rds")
+dm_var$gdp
+dm_var$infl
+```
+
+**4.3c.** For GDP growth, DM = 2.14 with p = 0.035, so the BVAR is significantly more accurate than the VAR(4). For inflation, DM = 1.45 with p = 0.149, so the difference is not significant. This means some of the BVAR's advantages in the 4.3b table may not be meaningful.
+
+## Factor Model
+
+### 5.1 The Data
+
+```{r}
+md_raw <- read_csv("data/fredmd_2026-09.csv", show_col_types = FALSE)
+tcode <- unlist(md_raw[1, -1])
+md <- md_raw[-1, ] |> mutate(date = as.Date(sasdate, "%m/%d/%Y"))
+
+transform_series <- function(x, code) {
+  d <- function(v) c(NA, diff(v))
+  switch(as.character(code),
+         "1" = x,
+         "2" = d(x),
+         "3" = d(d(x)),
+         "4" = log(x),
+         "5" = 100 * d(log(x)),
+         "6" = 100 * d(d(log(x))),
+         "7" = d(x / dplyr::lag(x) - 1))
+}
+
+fm <- map2_dfc(md[names(tcode)], tcode, transform_series) |>
+  mutate(date = md$date, .before = 1) |>
+  filter(date >= as.Date("1960-03-01"), date <= as.Date("2019-12-01"))
+
+fm <- fm[, colSums(is.na(fm)) == 0]
+dim(fm)
+
+tcode[c("INDPRO", "PAYEMS", "CPIAUCSL", "FEDFUNDS")]
+```
+
+**5.1c.** INDPRO and PAYEMS (code 5) are transformed into growth rates. CPIAUCSL (code 6) is transformed into the change in its growth rate. FEDFUNDS (code 2) is transformed into its first difference. FEDFUNDS is already a rate measured in percent, so its change in percentage points is used. INDPRO is an index level, so its growth rate is used.
+
+### 5.2 Estimate the Factors
+
+```{r}
+Z <- fm |> select(-date) |> as.matrix()
+pc <- prcomp(scale(Z))
+summary(pc)$importance[, 1:5]
+```
+
+**5.2a.** The first three factors explain 29.5% of the variation in the 121 series, which matches the result from class.
+
+```{r}
+F1 <- pc$x[, 1] * sign(cor(pc$x[, 1], fm$INDPRO))
+
+tibble(date = fm$date, F1 = F1) |>
+  ggplot(aes(date, F1)) +
+  geom_line() +
+  labs(title = "First Factor from FRED-MD", x = NULL, y = NULL) +
+  theme_minimal()
+```
+
+```{r}
+sort(abs(cor(pc$x[, 1], Z))[1, ], decreasing = TRUE)[1:8]
+sort(abs(cor(pc$x[, 2], Z))[1, ], decreasing = TRUE)[1:8]
+```
+
+**5.2c.** Factor 1 is most correlated with payroll employment, goods-producing and manufacturing employment, industrial production, and capacity utilization, so it captures real economic activity. In the plot, it drops sharply around 1975, 1981, and again in 2008-2009. Factor 2 is most correlated with CPI and PCE price series, so it captures inflation.
+
+### 5.3 Replicate the Horse Race from Class
+
+```{r}
+ip_rmse <- readRDS("results/ip_rmse.rds")
+round(ip_rmse, 3)
+```
+
+**5.3.** I get an RMSE of 0.617 for the AR(1) and 0.589 with the factors, matching the results from class. Estimating the factors once on the full sample would be cheating because the factors at each forecast origin would be built using data from after that date, which would not have been available at the time of the forecast.
+
+### 5.4 A Direct Forecast of Inflation
+
+```{r}
+cpi_race <- readRDS("results/cpi_race.rds")
+cpi_race |> knitr::kable(digits = 3)
+100 * (1 - cpi_race$RMSE_FA / cpi_race$RMSE_AR)
+```
+
+**5.4.** Adding the factors improves the 12-month CPI inflation forecast. The RMSE falls from 2.11 to 1.89, a 10.2% reduction, and the MAE falls from 1.58 to 1.35. The DM p-value is 0.0004, so the improvement is statistically significant.
+
+## Reflection
+
+This problem set confirms what we have learned throughout lectures: the simple models are hard to beat. For liquor sales, ARIMA was significantly better than both ETS and the seasonal random walk, and combining it with ETS didn't help because their errors were highly correlated (0.88) and ETS was the weaker model. In the macro data, the VAR(1) outperformed the VAR(4) for 7 of 8 variables, and while the BVAR beat the VAR(4) everywhere, it only beat the VAR(1) for 3 variables and its advantage was significant for GDP but not inflation. The factor model gave the clearest gain, lowering RMSE for 12 month CPI inflation by 10% with a significant DM test. This problem set repeatedly showed that shrinkage, equal weights, and factors all work by reducing how many parameters must be estimated freely from limited data, and the DM tests kept showing that a lower RMSE is not always a statistically meaningful improvement. My key takeaway is that a more complex model only pays off when it adds real information without too much estimation, and its gains should be tested before we trust them.
