@@ -48,6 +48,58 @@ liquor_fit |>
   augment() |>
   features(.innov, ljung_box, lag = 24, dof = 6)
 
+#2.3 The Horse Race
+##2.3a Expanding-window TS-CV (SLOW: 10+ minutes)
+liquor_cv <- liquor |>
+  stretch_tsibble(.init = 120, .step = 1) |>
+  filter(.id < max(.id))
+
+# Number of forecast origins in the TS-CV
+n_distinct(liquor_cv$.id)
+
+liquor_cv_fit <- liquor_cv |>
+  model(snaive = SNAIVE(sales),
+        ets    = ETS(log(sales)),
+        arima  = ARIMA(log(sales)))
+
+saveRDS(liquor_cv_fit, "results/liquor_cv_fit.rds")
+
+##2.3b One-month-ahead forecasts and accuracy
+liquor_cv_fc <- liquor_cv_fit |>
+  forecast(h = 1)
+
+# Dates of the first and last forecasts
+range(liquor_cv_fc$Month)
+
+liquor_acc <- liquor_cv_fc |>
+  accuracy(liquor, measures = list(RMSE = RMSE, MAE = MAE))
+
+liquor_acc |> knitr::kable(digits = 2)
+saveRDS(liquor_acc, "results/liquor_acc.rds")
+
+#2.4 Diebold-Mariano tests
+liquor_errs <- liquor_cv_fc |>
+  as_tibble() |>
+  left_join(as_tibble(liquor) |> select(Month, actual = sales),
+            by = "Month") |>
+  mutate(e = actual - .mean) |>
+  select(Month, .model, e) |>
+  pivot_wider(names_from = .model, values_from = e)
+
+saveRDS(liquor_errs, "results/liquor_errs.rds")
+
+# ARIMA vs. ETS
+dm_arima_ets <- forecast::dm.test(liquor_errs$arima, liquor_errs$ets,
+                                  h = 1, power = 2)
+dm_arima_ets
+
+# ARIMA vs. seasonal random walk
+dm_arima_snaive <- forecast::dm.test(liquor_errs$arima, liquor_errs$snaive,
+                                     h = 1, power = 2)
+dm_arima_snaive
+
+saveRDS(list(arima_ets = dm_arima_ets, arima_snaive = dm_arima_snaive),
+        "results/dm_liquor.rds")
 
 
 
